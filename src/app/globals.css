@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+/* الدارك مود بالكلاس (dark) على <html> مش بإعدادات الجهاز */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-primary: #0f9b8e;
+  --color-primary-dark: #0c8277;
+  --color-navy: #0a1a2e;
+  --font-sans: "Plus Jakarta Sans", "Cairo", system-ui, sans-serif;
+}
