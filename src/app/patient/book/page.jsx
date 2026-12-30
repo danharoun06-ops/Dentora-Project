@@ -2,34 +2,47 @@
 
 /**
  * app/patient/book/page.jsx — حجز موعد (الرابط: /patient/book).
- *
- * الخطوات: يختار دكتور -> يختار يوم من التقويم -> يختار ساعة -> Confirm booking.
- *  - الأيام الماضية وأيام الأحد مقفولة.
- *  - زرار التأكيد مقفول لحد ما الـ 3 اختيارات يتعملوا.
- *
- * TODO (باك إند):
- *   - الدكاترة:  GET /dentists
- *   - المواعيد المتاحة:  GET /dentists/:id/slots?date=YYYY-MM-DD
- *   - التأكيد: POST /appointments { dentistId, date, time }
+ * الدكاترة:  GET /dentists
+ * المواعيد:  GET /dentists/:id/slots?date=YYYY-MM-DD
+ * التأكيد:   POST /appointments { dentistId, date, time }
  */
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Star, ChevronLeft, ChevronRight, CheckCircle2 } from "lucide-react";
 import { useSettings } from "../../../context/SettingsContext";
+import { useApi } from "../../../hooks/useApi";
 import { card, PageHeader } from "../../../components/patient/ui";
-import { DENTISTS, TIME_SLOTS } from "../../../data/mock";
+import { getDentists, getSlots, bookAppointment } from "../../../api/data";
+
+// تاريخ بالتوقيت المحلي (toISOString ممكن يرجّع اليوم اللي قبله)
+const toKey = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export default function Book() {
   const { t, lang } = useSettings();
-  const locale = lang === "ar" ? "ar-EG" : "en-US";
+  const ar = lang === "ar";
+  const locale = ar ? "ar-EG" : "en-US";
 
-  const [today, setToday] = useState(null); // بنحسبه بعد التحميل (تفادي اختلاف السيرفر/المتصفح)
-  const [view, setView] = useState(null); // الشهر المعروض { year, month }
-  const [dentistId, setDentistId] = useState(DENTISTS[0].id);
+  const [today, setToday] = useState(null);
+  const [view, setView] = useState(null);
+  const [dentistId, setDentistId] = useState(null);
   const [date, setDate] = useState(null);
   const [time, setTime] = useState("");
-  const [booked, setBooked] = useState(null); // بعد التأكيد
+  const [booked, setBooked] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const dentistsApi = useApi(getDentists, []);
+  const dentists = dentistsApi.data ?? [];
+  const dentist = dentists.find((d) => d.id === dentistId) ?? dentists[0];
+  const dateKey = date ? toKey(date) : "";
+
+  const slotsApi = useApi(
+    () => (dentist && dateKey ? getSlots(dentist.id, dateKey) : Promise.resolve([])),
+    [dentist?.id, dateKey]
+  );
+  const slots = slotsApi.loading ? [] : slotsApi.data ?? [];
 
   useEffect(() => {
     const d = new Date();
@@ -40,18 +53,15 @@ export default function Book() {
 
   if (!today || !view) return null;
 
-  const dentist = DENTISTS.find((d) => d.id === dentistId);
-
   // ===== حسابات التقويم =====
   const monthLabel = new Date(view.year, view.month, 1).toLocaleDateString(locale, {
     month: "long",
     year: "numeric",
   });
-  // أسماء الأيام (2023-01-01 كان يوم أحد)
   const weekdays = Array.from({ length: 7 }, (_, i) =>
     new Date(2023, 0, 1 + i).toLocaleDateString(locale, { weekday: "narrow" })
   );
-  const firstDow = new Date(view.year, view.month, 1).getDay(); // أول يوم في الشهر (0 = أحد)
+  const firstDow = new Date(view.year, view.month, 1).getDay();
   const daysInMonth = new Date(view.year, view.month + 1, 0).getDate();
   const cells = [...Array(firstDow).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)];
 
@@ -61,12 +71,26 @@ export default function Book() {
     setView({ year: d.getFullYear(), month: d.getMonth() });
   };
 
-  const canConfirm = dentist && date && time;
+  const canConfirm = dentist && date && time && !saving;
 
-  const confirm = () => {
+  const confirm = async () => {
     if (!canConfirm) return;
-    // TODO: POST /appointments ثم اعرض النجاح
-    setBooked({ dentist, date, time });
+    setSaving(true);
+    setMessage("");
+    try {
+      await bookAppointment({ dentistId: dentist.id, date: dateKey, time });
+      setBooked({ dentist, date, time });
+    } catch (e) {
+      if (e.status === 409) {
+        setMessage(ar ? "الميعاد ده اتحجز، اختاري غيره" : "That time was just booked, pick another");
+        setTime("");
+        slotsApi.reload();
+      } else {
+        setMessage(ar ? "تعذّر الحجز، حاولي تاني" : "Booking failed, try again");
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   // ===== شاشة النجاح =====
@@ -101,18 +125,26 @@ export default function Book() {
       <div className="grid gap-6 xl:grid-cols-3">
         {/* 1) الدكاترة */}
         <div className="space-y-4">
-          {DENTISTS.map((d) => {
-            const selected = d.id === dentistId;
+          {dentistsApi.loading && <p className="text-slate-500">{ar ? "جاري التحميل..." : "Loading..."}</p>}
+          {dentistsApi.error && (
+            <button type="button" onClick={dentistsApi.reload} className="font-bold text-rose-600">
+              {ar ? "تعذّر التحميل، اضغطي للمحاولة تاني" : "Couldn't load, tap to retry"}
+            </button>
+          )}
+          {!dentistsApi.loading && !dentistsApi.error && dentists.length === 0 && (
+            <p className="text-slate-500">{ar ? "مفيش دكاترة متاحين" : "No dentists available"}</p>
+          )}
+          {dentists.map((d) => {
+            const selected = d.id === dentist?.id;
             return (
               <button
                 key={d.id}
                 type="button"
-                onClick={() => { setDentistId(d.id); setTime(""); }}
-                className={`flex w-full items-center gap-4 rounded-2xl border-[1.5px] bg-white p-5 text-start shadow-sm transition dark:bg-white/5 ${
-                  selected
+                onClick={() => { setDentistId(d.id); setTime(""); setMessage(""); }}
+                className={`flex w-full items-center gap-4 rounded-2xl border-[1.5px] bg-white p-5 text-start shadow-sm transition dark:bg-white/5 ${selected
                     ? "border-primary ring-4 ring-primary/10"
                     : "border-slate-200/70 hover:border-primary/40 dark:border-white/10"
-                }`}
+                  }`}
               >
                 <div className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-linear-to-br from-teal-400 to-primary text-lg font-bold text-white">
                   {d.name.replace(/^Dr\.\s*/, "").charAt(0)}
@@ -124,7 +156,7 @@ export default function Book() {
                 <div className="text-end">
                   <p className="flex items-center justify-end gap-1 font-bold text-slate-900 dark:text-white">
                     <Star size={16} className="fill-amber-400 text-amber-400" />
-                    {d.rating}
+                    {d.rating ?? "—"}
                   </p>
                   <p className="text-slate-500 dark:text-slate-400">${d.price}</p>
                 </div>
@@ -156,21 +188,20 @@ export default function Book() {
             {cells.map((day, i) => {
               if (!day) return <span key={`e${i}`} />;
               const cellDate = new Date(view.year, view.month, day);
-              const disabled = cellDate < today || cellDate.getDay() === 0; // ماضي أو أحد
+              const disabled = cellDate < today || cellDate.getDay() === 0;
               const selected = date && date.getTime() === cellDate.getTime();
               return (
                 <button
                   key={day}
                   type="button"
                   disabled={disabled}
-                  onClick={() => { setDate(cellDate); setTime(""); }}
-                  className={`mx-auto grid h-11 w-11 place-items-center rounded-xl font-semibold transition ${
-                    selected
+                  onClick={() => { setDate(cellDate); setTime(""); setMessage(""); }}
+                  className={`mx-auto grid h-11 w-11 place-items-center rounded-xl font-semibold transition ${selected
                       ? "bg-primary text-white shadow-lg shadow-primary/30"
                       : disabled
                         ? "text-slate-300 dark:text-slate-600"
                         : "text-slate-800 hover:bg-primary/10 dark:text-slate-100"
-                  }`}
+                    }`}
                 >
                   {day}
                 </button>
@@ -182,8 +213,20 @@ export default function Book() {
         {/* 3) المواعيد المتاحة + التأكيد */}
         <section className={`${card} p-6`}>
           <h2 className="mb-5 text-xl font-bold text-slate-900 dark:text-white">{t("availableTimes")}</h2>
+
+          {!date && <p className="text-slate-500">{ar ? "اختاري اليوم الأول" : "Pick a day first"}</p>}
+          {date && slotsApi.loading && <p className="text-slate-500">{ar ? "جاري التحميل..." : "Loading..."}</p>}
+          {date && slotsApi.error && (
+            <button type="button" onClick={slotsApi.reload} className="font-bold text-rose-600">
+              {ar ? "تعذّر التحميل، اضغطي للمحاولة تاني" : "Couldn't load, tap to retry"}
+            </button>
+          )}
+          {date && !slotsApi.loading && !slotsApi.error && slots.length === 0 && (
+            <p className="text-slate-500">{ar ? "مفيش مواعيد في اليوم ده" : "No times on this day"}</p>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
-            {TIME_SLOTS.map((s) => {
+            {slots.map((s) => {
               const selected = time === s.time;
               return (
                 <button
@@ -191,19 +234,20 @@ export default function Book() {
                   type="button"
                   disabled={!s.available}
                   onClick={() => setTime(s.time)}
-                  className={`h-14 rounded-2xl border-[1.5px] font-semibold transition ${
-                    selected
+                  className={`h-14 rounded-2xl border-[1.5px] font-semibold transition ${selected
                       ? "border-primary bg-primary/10 text-primary"
                       : s.available
                         ? "border-slate-200 text-slate-800 hover:border-primary/50 dark:border-white/10 dark:text-slate-100"
                         : "border-slate-100 text-slate-300 line-through dark:border-white/5 dark:text-slate-600"
-                  }`}
+                    }`}
                 >
                   {s.time}
                 </button>
               );
             })}
           </div>
+
+          {message && <p className="mt-4 text-rose-600">{message}</p>}
 
           <button
             type="button"
