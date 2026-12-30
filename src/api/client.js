@@ -45,3 +45,13 @@ export async function api(path, { method = "GET", body, isForm = false, base = A
     if (!res.ok) throw { status: res.status, message: data.message };
     return data;
 }
+
+// ===== أسماء بتستخدمها صفحات الأدمن =====
+export const apiFetch = api;
+export const USE_MOCK = DEMO;
+
+// بيرجّع مصفوفة، سواء الرد array أو { items: [...] }
+export const asList = (data) => (Array.isArray(data) ? data : data?.items ?? []);
+
+// MongoDB بيرجّع _id، والبيانات التجريبية غالباً id
+export const idOf = (item) => item?._id ?? item?.id;
